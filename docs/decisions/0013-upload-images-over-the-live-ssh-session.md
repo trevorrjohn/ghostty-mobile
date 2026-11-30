@@ -1,6 +1,6 @@
 # ADR 0013: Upload Images Over the Live SSH Session
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-25
 
 ## Context
