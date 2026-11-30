@@ -363,9 +363,12 @@ struct TerminalInteractionOverlay: UIViewRepresentable {
         private var quickActionColumn = 0
         private var quickActionRow = 0
         private var quickActionPanel: UIView?
-        private var quickActionButtons: [TerminalQuickDirection: UIButton] = [:]
+        private var quickActionButtons: [TerminalQuickSlot: UIButton] = [:]
+        private var quickActionSlots: [TerminalQuickSlot] = []
+        private var quickActionHighlight: TerminalQuickSlot?
         private var heldAction: ((TerminalQuickDirection, Int, Int) -> Void)?
         private var heldNavigation: (() -> Void)?
+        private var heldUpload: (() -> Void)?
         private var selectionAutoscroll = TerminalSelectionAutoscrollState()
         private var selectionAutoscrollTimer: Timer?
         private var selectionColumn = 0
@@ -499,69 +502,126 @@ struct TerminalInteractionOverlay: UIViewRepresentable {
             quickActionPanel?.removeFromSuperview()
             quickActionPanel = nil
             quickActionButtons = [:]
+            quickActionSlots = []
+            quickActionHighlight = nil
             heldAction = nil
             heldNavigation = nil
+            heldUpload = nil
             quickNavigationActive = false
         }
 
-        private func performHeldAction(_ direction: TerminalQuickDirection) {
+        private func performHeldAction(_ slot: TerminalQuickSlot) {
             let action = heldAction
+            let navigation = heldNavigation
+            let upload = heldUpload
             let column = quickActionColumn
             let row = quickActionRow
             dismissQuickActions()
-            action?(direction, column, row)
+            switch slot {
+            case .direction(let direction): action?(direction, column, row)
+            case .sessions: navigation?()
+            case .photo: upload?()
+            }
+        }
+
+        /// The finger's movement from where it first pressed, applied to the ring, which may have been nudged to fit on screen.
+        private func quickSlot(at location: CGPoint) -> TerminalQuickSlot? {
+            guard let panel = quickActionPanel else { return nil }
+            let virtual = CGPoint(x: panel.center.x + location.x - quickActionOrigin.x,
+                                  y: panel.center.y + location.y - quickActionOrigin.y)
+            return TerminalQuickRing.resolve(location: virtual, ringCenter: panel.center, slots: quickActionSlots)
+        }
+
+        private func highlightQuickSlot(_ slot: TerminalQuickSlot?) {
+            guard slot != quickActionHighlight else { return }
+            quickActionHighlight = slot
+            for (candidate, button) in quickActionButtons {
+                let on = candidate == slot
+                var configuration = button.configuration
+                configuration?.baseBackgroundColor = on ? UIColor(Color.ghosttyAccent) : .systemGray5
+                configuration?.baseForegroundColor = on ? .black : .label
+                button.configuration = configuration
+                UIView.animate(withDuration: 0.12) { button.transform = on ? CGAffineTransform(scaleX: 1.22, y: 1.22) : .identity }
+            }
+            if slot != nil { UISelectionFeedbackGenerator().selectionChanged() }
         }
 
         private func showQuickActions(in view: UIView) {
-            let panel = UIView()
-            panel.backgroundColor = .secondarySystemBackground
-            panel.layer.cornerRadius = 14
-            panel.layer.shadowOpacity = 0.3
-            panel.layer.shadowRadius = 8
-            let width = min(300, view.bounds.width - 12)
-            let height: CGFloat = 156
-            panel.frame = CGRect(x: max(6, min(view.bounds.width - width - 6, quickActionOrigin.x - width / 2)),
-                                 y: max(0, min(view.bounds.height - height, quickActionOrigin.y - height / 2)),
-                                 width: width, height: height)
-            func button(_ title: String, column: Int, row: Int, action: @escaping () -> Void) -> UIButton {
+            var slots: [TerminalQuickSlot] = TerminalQuickDirection.allCases.map { .direction($0) }
+            if heldNavigation != nil { slots.append(.sessions) }
+            if heldUpload != nil { slots.append(.photo) }
+            quickActionSlots = slots
+
+            let size = TerminalQuickRing.size
+            let half = size / 2
+            let center = CGPoint(x: max(half + 6, min(view.bounds.width - half - 6, quickActionOrigin.x)),
+                                 y: max(half, min(view.bounds.height - half, quickActionOrigin.y)))
+            let panel = UIView(frame: CGRect(x: center.x - half, y: center.y - half, width: size, height: size))
+            panel.backgroundColor = .clear
+
+            let ring = CAShapeLayer()
+            ring.path = UIBezierPath(arcCenter: CGPoint(x: half, y: half), radius: TerminalQuickRing.radius,
+                                     startAngle: 0, endAngle: .pi * 2, clockwise: true).cgPath
+            ring.fillColor = nil
+            ring.strokeColor = UIColor.systemGray3.withAlphaComponent(0.7).cgColor
+            ring.lineWidth = 2
+            panel.layer.addSublayer(ring)
+            let hub = UIView(frame: CGRect(x: half - 4, y: half - 4, width: 8, height: 8))
+            hub.backgroundColor = .tertiaryLabel
+            hub.layer.cornerRadius = 4
+            panel.addSubview(hub)
+
+            let diameter = TerminalQuickRing.buttonDiameter
+            for slot in slots {
                 let button = UIButton(type: .system)
-                var config = UIButton.Configuration.tinted()
-                config.title = title
-                config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var configuration = UIButton.Configuration.filled()
+                configuration.cornerStyle = .capsule
+                configuration.baseBackgroundColor = .systemGray5
+                configuration.baseForegroundColor = .label
+                configuration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
+                configuration.imagePadding = 2
+                configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
                     var attributes = attributes
-                    attributes.font = .preferredFont(forTextStyle: .caption1)
+                    attributes.font = .preferredFont(forTextStyle: .caption2)
                     return attributes
                 }
-                button.configuration = config
+                switch slot {
+                case .direction(let direction):
+                    configuration.title = parent.quickActionLabels[direction] ?? "Unavailable"
+                case .sessions:
+                    configuration.title = "Sessions"
+                    configuration.image = UIImage(systemName: "square.stack")
+                    configuration.imagePlacement = .top
+                case .photo:
+                    configuration.title = "Photo"
+                    configuration.image = UIImage(systemName: "photo")
+                    configuration.imagePlacement = .top
+                }
+                button.configuration = configuration
                 button.titleLabel?.numberOfLines = 2
-                button.frame = CGRect(x: CGFloat(column) * width / 3 + 2, y: CGFloat(row) * 52 + 2,
-                                      width: width / 3 - 4, height: 48)
-                button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+                button.titleLabel?.textAlignment = .center
+                let slotCenter = TerminalQuickRing.center(of: slot, around: CGPoint(x: half, y: half))
+                button.frame = CGRect(x: slotCenter.x - diameter / 2, y: slotCenter.y - diameter / 2, width: diameter, height: diameter)
+                button.layer.cornerRadius = diameter / 2
+                button.layer.borderWidth = 1
+                button.layer.borderColor = UIColor.systemGray3.withAlphaComponent(0.6).cgColor
+                button.layer.shadowOpacity = 0.3
+                button.layer.shadowRadius = 6
+                button.layer.shadowOffset = CGSize(width: 0, height: 2)
+                button.addAction(UIAction { [weak self] _ in self?.performHeldAction(slot) }, for: .touchUpInside)
+                button.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
+                button.alpha = 0
                 panel.addSubview(button)
-                return button
+                quickActionButtons[slot] = button
             }
-            let positions: [(TerminalQuickDirection, Int, Int, String)] = [
-                (.up, 1, 0, "↑"), (.left, 0, 1, "←"), (.right, 2, 1, "→"), (.down, 1, 2, "↓"),
-            ]
-            for (direction, column, row, arrow) in positions {
-                quickActionButtons[direction] = button("\(arrow) \(parent.quickActionLabels[direction] ?? "Unavailable")", column: column, row: row) { [weak self] in
-                    self?.performHeldAction(direction)
-                }
-            }
-            _ = button("Sessions", column: 1, row: 1) { [weak self] in
-                let action = self?.heldNavigation
-                self?.dismissQuickActions()
-                action?()
-            }
-            if let upload = parent.onUploadImage {
-                _ = button("Photo", column: 0, row: 0) { [weak self] in
-                    self?.dismissQuickActions()
-                    upload()
-                }
-            }
-            _ = button("Cancel", column: 2, row: 0) { [weak self] in self?.dismissQuickActions() }
             view.addSubview(panel)
             quickActionPanel = panel
+            UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.5) {
+                for button in self.quickActionButtons.values {
+                    button.transform = .identity
+                    button.alpha = 1
+                }
+            }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
 
@@ -581,6 +641,7 @@ struct TerminalInteractionOverlay: UIViewRepresentable {
                     quickActionRow = row
                     heldAction = parent.onQuickAction
                     heldNavigation = parent.onQuickNavigation
+                    heldUpload = parent.onUploadImage
                     showQuickActions(in: view)
                     return
                 }
@@ -594,8 +655,7 @@ struct TerminalInteractionOverlay: UIViewRepresentable {
                 parent.onSelectWord(column, row)
             case .changed:
                 if quickActionPanel != nil {
-                    let direction = TerminalQuickDirection.resolve(dx: location.x - quickActionOrigin.x, dy: location.y - quickActionOrigin.y)
-                    for (candidate, button) in quickActionButtons { button.isHighlighted = candidate == direction }
+                    highlightQuickSlot(quickSlot(at: location))
                     return
                 }
                 guard selectionDragActive else { return }
@@ -605,10 +665,8 @@ struct TerminalInteractionOverlay: UIViewRepresentable {
                 updateSelectionAutoscroll(location: location, in: view)
             case .ended:
                 if quickActionPanel != nil {
-                    if let direction = TerminalQuickDirection.resolve(dx: location.x - quickActionOrigin.x, dy: location.y - quickActionOrigin.y) {
-                        performHeldAction(direction)
-                    }
-                    // A centered release pins the native buttons until selection or Cancel.
+                    if let slot = quickSlot(at: location) { performHeldAction(slot) }
+                    // A centered release pins the ring until a button is tapped or the user taps elsewhere.
                     return
                 }
                 quickNavigationActive = false

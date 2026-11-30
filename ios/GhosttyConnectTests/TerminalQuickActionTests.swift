@@ -61,7 +61,7 @@ final class TerminalQuickActionTests: XCTestCase {
         coordinator.longPress(gesture)
         XCTAssertTrue(actions.isEmpty)
         let panel = try XCTUnwrap(view.subviews.first)
-        let button = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIButton }.first { $0.configuration?.title == "← Next session" })
+        let button = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIButton }.first { $0.configuration?.title == "Next session" })
         button.sendActions(for: .touchUpInside)
         XCTAssertEqual(actions, [.left])
         XCTAssertTrue(view.subviews.isEmpty)
