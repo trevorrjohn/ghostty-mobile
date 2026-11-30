@@ -43,8 +43,8 @@ struct ImageUploadChip: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 if let detail { Text(detail).font(.caption).foregroundStyle(Color.ghosttySecondary).lineLimit(2) }
-                if activity.phase == .uploading {
-                    if let fraction = activity.fraction { ProgressView(value: fraction) }
+                if activity.phase == .uploading || activity.phase == .preparing {
+                    if activity.phase == .uploading, let fraction = activity.fraction { ProgressView(value: fraction) }
                     else { ProgressView().progressViewStyle(.linear) }
                 }
             }

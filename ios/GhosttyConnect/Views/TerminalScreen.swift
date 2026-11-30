@@ -655,16 +655,7 @@ struct TerminalScreen: View {
 
     private func uploadSelectedPhotos(_ items: [PhotosPickerItem]) {
         record.showingSettings = false
-        Task {
-            var datas: [Data] = []
-            for item in items {
-                if let data = try? await item.loadTransferable(type: Data.self) { datas.append(data) }
-            }
-            // Let the settings sheet finish dismissing before the destination sheet can appear.
-            try? await Task.sleep(for: .milliseconds(400))
-            if datas.isEmpty { model.alertMessage = ImageUploadError.unsupportedImage.localizedDescription }
-            else { imageUploads.submit(data: datas, source: .library, to: record) }
-        }
+        imageUploads.submit(items: items, source: .library, to: record)
     }
 
     private func openCamera() {
