@@ -268,7 +268,7 @@ final class ImageUploadCoordinator: ObservableObject {
                 self.activity = nil
                 // Give the new shell a moment to report its directory before choosing a destination.
                 Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(800))
+                    await Self.waitForWorkingDirectory(of: record)
                     self?.submit(images, to: record, source: source, waitForConnection: false)
                 }
             case .failed:
@@ -277,6 +277,16 @@ final class ImageUploadCoordinator: ObservableObject {
             default:
                 break
             }
+        }
+    }
+
+    /// Returns as soon as the shell reports its directory, or after `timeout` when it never does
+    /// (no shell integration, or a multiplexer that swallows the report).
+    static func waitForWorkingDirectory(of record: TerminalSessionRecord, timeout: Duration = .milliseconds(1_500)) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while record.session.reportedWorkingDirectory == nil, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
         }
     }
 
