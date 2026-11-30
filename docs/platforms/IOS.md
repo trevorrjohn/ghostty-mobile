@@ -141,20 +141,7 @@ The upload uses automatic App Store signing for team `6GRZ874TZY`. Confirm that 
 
 Image upload (ADR 0013) and **Browse files** use the directory the remote shell reports through OSC 7. Without it, uploads go to `~/.seance/uploads` and Files starts in the home directory.
 
-Inside tmux the report is dropped unless tmux is told to pass it through. On the remote machine, in `~/.tmux.conf`:
-
-```
-set -g allow-passthrough on
-```
-
-The shell must also emit the directory wrapped for tmux. For zsh, in `~/.zshrc` (outside tmux, use the plain `\e]7;file://host/path\a` form instead):
-
-```
-_osc7() { printf '\ePtmux;\e\e]7;file://%s%s\a\e\\' "$HOST" "$PWD"; }
-precmd_functions+=(_osc7)
-```
-
-This is a starting point that has not been validated across tmux versions or shells. The app deliberately has no setup prompt for it; see the shell-integration row in the [roadmap](../ROADMAP.md).
+The app deliberately has no setup prompt for it; see the shell-integration row in the [roadmap](../ROADMAP.md).
 
 ## Current Platform Gaps
 
