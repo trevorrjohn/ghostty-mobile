@@ -1,5 +1,7 @@
 import Combine
 import Foundation
+import PhotosUI
+import SwiftUI
 
 /// App-level owner of image uploads (ADR 0013): destination prompts, share-in target picking, progress,
 /// cancellation and typing the finished path into the terminal. Uploads ride the terminal session's own
@@ -66,17 +68,42 @@ final class ImageUploadCoordinator: ObservableObject {
 
     private var lastJob: Job?
     private var uploadTask: Task<Void, Never>?
+    private var prepareTask: Task<Void, Never>?
     private var connectionWaits: [UUID: AnyCancellable] = [:]
     private var handlingBatches: Set<UUID> = []
     private var dismissTask: Task<Void, Never>?
 
     // MARK: Entry points
 
+    /// Terminal menu, photo library: the progress chip appears at once, while the pictures are still being
+    /// fetched from the library (which can take seconds for iCloud originals) and converted.
+    func submit(items: [PhotosPickerItem], source: ImageUploadSource, to record: TerminalSessionRecord) {
+        guard !items.isEmpty else { return }
+        dismissTask?.cancel()
+        prepareTask?.cancel()
+        activity = Activity(recordID: record.id, fileName: "Preparing…", index: 0, count: items.count, transferred: 0, total: nil, phase: .preparing)
+        prepareTask = Task { [weak self] in
+            var data: [Data] = []
+            for item in items {
+                if let loaded = try? await item.loadTransferable(type: Data.self) { data.append(loaded) }
+                if Task.isCancelled { return }
+            }
+            guard let self, !Task.isCancelled else { return }
+            if data.isEmpty {
+                self.fail(ImageUploadError.unsupportedImage, recordID: record.id, images: nil)
+            } else {
+                self.submit(data: data, source: source, to: record)
+            }
+        }
+    }
+
     /// Terminal menu: photo library or camera data for one session.
     func submit(data: [Data], source: ImageUploadSource, to record: TerminalSessionRecord) {
         guard !data.isEmpty else { return }
+        dismissTask?.cancel()
+        prepareTask?.cancel()
         activity = Activity(recordID: record.id, fileName: "Preparing…", index: 0, count: data.count, transferred: 0, total: nil, phase: .preparing)
-        Task { [weak self] in
+        prepareTask = Task { [weak self] in
             let prepared = await Task.detached(priority: .userInitiated) { () -> (images: [PreparedImage], error: String?) in
                 var images: [PreparedImage] = []
                 var failure: String?
@@ -87,12 +114,13 @@ final class ImageUploadCoordinator: ObservableObject {
                 return (images, failure)
             }.value
             guard let self else { return }
+            guard !Task.isCancelled else { return ImageUploadPreparer.discard(prepared.images) }
             guard !prepared.images.isEmpty else {
                 self.activity = Activity(recordID: record.id, fileName: "Image upload", index: 0, count: data.count, transferred: 0, total: nil,
                                          phase: .failed(prepared.error ?? ImageUploadError.unsupportedImage.localizedDescription))
                 return
             }
-            self.activity = nil
+            // The chip stays up until the upload takes over (or a destination prompt replaces it).
             self.submit(prepared.images, to: record, source: source, waitForConnection: false)
         }
     }
@@ -107,6 +135,7 @@ final class ImageUploadCoordinator: ObservableObject {
         let mode = resolveImageUploadMode(hostMode: hostMode(for: record), shared: source == .share)
         let directory = record.session.reportedWorkingDirectory
         if shouldPromptForImageDestination(mode: mode, terminalDirectory: directory), let directory {
+            activity = nil
             destinationRequest = DestinationRequest(
                 recordID: record.id,
                 hostID: record.host.id,
@@ -214,6 +243,8 @@ final class ImageUploadCoordinator: ObservableObject {
         dismissTask?.cancel()
         uploadTask?.cancel()
         uploadTask = nil
+        prepareTask?.cancel()
+        prepareTask = nil
         if let lastJob { ImageUploadPreparer.discard(lastJob.images) }
         lastJob = nil
         activity = nil
@@ -267,7 +298,8 @@ final class ImageUploadCoordinator: ObservableObject {
         guard let record = sessions?.record(id: job.recordID) else {
             return fail(ImageUploadError.notConnected, recordID: job.recordID, images: job.images)
         }
-        activity = Activity(recordID: job.recordID, fileName: "Uploading…", index: 1, count: job.images.count, transferred: 0, total: nil, phase: .uploading)
+        let total = job.images.reduce(UInt64(0)) { $0 + UInt64($1.byteCount) }
+        activity = Activity(recordID: job.recordID, fileName: "Uploading…", index: 1, count: job.images.count, transferred: 0, total: total, phase: .uploading)
         uploadTask = Task { [weak self] in await self?.perform(job, record: record) }
     }
 
